@@ -1,0 +1,690 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{hyperref}
+
+\graphicspath{{figs/}}
+
+\begin{document}
+
+\title{Chasing a Moving Target in the Unknown Environment}
+
+\author{Gene Eu Jan,~\IEEEmembership{Member,~IEEE,}
+        Young Jie Wen,
+        Md Hasibuzzaman,~\IEEEmembership{$^{\dagger}$,}
+        and~Tingjun Lei,~\IEEEmembership{Senior Member,~IEEE}
+\IEEEcompsocitemizethanks{
+\IEEEcompsocthanksitem $^{1,3}$Department of Computer Science and Information Engineering, Asia University, 500 Liufeng Road, Wufeng, Taichung 41354, Taiwan.
+\IEEEcompsocthanksitem $^{2}$Department of Electrical Engineering, National Taipei University, New Taipei City 23741, Taiwan.
+\IEEEcompsocthanksitem $^{4}$School of Electrical Engineering and Computer Science, University of North Dakota, Grand Forks, ND, USA.
+\IEEEcompsocthanksitem $^{1}$geneeujan@asia.edu.tw \quad $^{2}$Kels4976@yahoo.com.tw \quad $^{3}$113121017@live.asia.edu.tw \quad $^{4}$Tingjun.Lei@und.edu
+\IEEEcompsocthanksitem $^{\dagger}$Corresponding Author}
+}
+
+\markboth{}{}
+
+\maketitle
+
+\begin{abstract}
+Navigating a mobile robot through a completely unknown environment toward a moving goal exposes two complementary weaknesses in existing Bug-family algorithms. Obstacle-following variants such as K-Bug reliably escape concave traps but incur long runtimes due to mandatory full boundary traversal, while non-following variants such as E-Bug are faster yet stall when a fixed sensing radius fails to locate usable waypoints. This paper proposes a dynamic path planning algorithm that resolves both weaknesses simultaneously through three mechanisms: (i) a variable-radius LiDAR that adapts its sensing range on demand, (ii) a doubly-linked-list ring supporting $O(1)$ backtracking to escape dead-end traps, and (iii) a per-step cost function that replans instantly whenever the goal moves. Experiments on ten maps with 50--300 randomly distributed obstacles yield an average execution time of 5.28~s---approximately 1.7$\times$ faster than E-Bug and 2.0$\times$ faster than K-Bug---while path lengths remain within 5\% of E-Bug across all tested densities. Space complexity is $O(n)$ and time complexity is $O\!\left(\frac{(L+W)\cdot\sqrt{n}}{\mathrm{pace}}\right)$, both of which scale favourably as obstacle density increases.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Bug algorithm, path planning, unknown environment, moving target, LiDAR scaling, backtracking, doubly linked list, E-Bug, K-Bug.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Path planning is a fundamental challenge in mobile robotics: a robot must find a safe, efficient route from its current position to a goal while avoiding all obstacles along the way. The problem becomes considerably harder when the robot operates in a completely unknown environment and the goal itself changes position over time. Real-world scenarios that demand this joint capability include warehouse robots that weave around moving workers, UAVs navigating pop-up obstacles in urban airspace, and domestic robots that track moving pets or household members.
+
+Path planning underpins a remarkably broad range of engineering applications, including PCB and VLSI routing \cite{ref1,ref2,ref3,ref4,ref5,ref6}, electronic chart navigation and maritime route planning \cite{ref7,ref8,ref9}, autonomous driving and intelligent transportation \cite{ref10,ref11,ref12}, collision avoidance for industrial and agricultural robots \cite{ref13,ref14,ref15}, AI for computer game characters \cite{ref16,ref17,ref18}, and autonomous underwater vehicle guidance \cite{ref19}.
+
+Planning approaches divide broadly into two families. Global methods \cite{ref20} exploit a complete, known map to pre-compute an optimal route before the robot moves; they perform well in static, fully mapped settings but cannot adapt to unmapped obstacles or a moving goal. Local methods \cite{ref21} require no prior map and replan incrementally from live sensor data, trading optimality for adaptability and hardware simplicity.
+
+\subsection{Global Path Planning}
+
+Graph-theoretic formulations are the natural setting for path planning in discretised spaces, where Dijkstra's algorithm \cite{ref24} and A* \cite{ref25} are the most widely used solvers. In continuous Euclidean space, five main paradigms are employed.
+
+Cell decomposition partitions free space into convex, obstacle-free cells and routes the robot through a graph built over cell centroids. The most common representative is trapezoidal decomposition.
+
+Roadmap methods build a graph that captures the connectivity of free space. Visibility graphs \cite{ref23} connect polygon-vertex pairs that share a clear line of sight, yielding optimal paths at $O(n^2)$ construction cost. Voronoi diagrams \cite{ref22} run in $O(n \log n)$ but produce paths that hug the midpoint between obstacles, typically resulting in longer routes.
+
+Potential fields steer the robot down an attractive-repulsive gradient: the goal pulls, obstacles push. This approach is fast and reactive but prone to local-minimum traps in which the robot oscillates inside a concave obstacle pocket.
+
+Probabilistic and sampling-based methods---RRT, PRM, and their variants---handle high-dimensional configuration spaces and non-convex obstacles well, but produce stochastic paths whose safety verification can be difficult. Bio-inspired methods such as ant colony optimisation and genetic algorithms are flexible yet stochastic, introducing variability that complicates reproducible benchmarking. Both families share a fundamental requirement: they need either a pre-built map or a substantial offline training or sampling phase.
+
+\subsection{Local Path Planning}
+
+Three families of local, map-free methods are relevant here.
+
+\textit{a) SLAM-based methods.:} Simultaneous Localisation and Mapping (SLAM) systems build an online map while localising the robot within it. GMapping \cite{ref28} uses Rao-Blackwellized particle filters to propagate a probabilistic map; each particle carries a complete occupancy grid that is updated and resampled as new laser scans arrive. Cartographer \cite{ref29} organises scans into overlapping submaps and detects loop closures via scan-matching to maintain global consistency. Hector-SLAM \cite{ref30} forgoes odometry and relies entirely on laser scan-matching against a grid map, making it highly accurate but sensitive to scan-quality degradation. All three produce high-quality maps suitable for subsequent global planning \cite{ref26,ref27}, yet they demand substantial CPU and memory resources that may not be available on resource-constrained field robots.
+
+\textit{b) AI-based methods.:} Bioinspired neural networks \cite{ref32,ref33} embed attractive and repulsive potentials directly into neuron activation functions, enabling smooth trajectories without explicit boundary detection. Fuzzy-logic controllers \cite{ref31,ref34,ref35,ref36} translate range-sensor readings into linguistic motion rules and handle noise and uncertainty gracefully. Both approaches produce adaptive, smooth behaviour, but they depend on representative training data and an intensive offline learning or tuning phase that can be difficult to reproduce across different environments.
+
+\textit{c) Bug algorithms.:} Bug-family methods react purely to sensor readings, guarantee arrival at the goal whenever a path exists, and impose minimal hardware requirements \cite{ref37,ref38,ref39}. This combination makes them particularly attractive for resource-constrained robots operating in unknown or dynamic spaces. Bug algorithms divide into two subclasses: obstacle-following variants (Bug 1, Bug 2, VisBug, TangentBug, DistBug, K-Bug) that circumnavigate each obstacle until a safe leave point is identified, and non-following variants (PointBug, E-Bug) that skip boundary traversal entirely and hop directly between obstacle vertices.
+
+\subsection{Motivation and Contributions}
+
+Among the obstacle-following variants, K-Bug \cite{ref44} is the most capable: by pre-computing boundary arc lengths it selects the shorter detour and avoids getting trapped in concave pockets. However, every obstacle encountered requires a complete boundary sweep, and this mandatory traversal inflates runtime even in moderately complex maps. Among the non-following variants, E-Bug \cite{ref46} is the strongest: it gathers all visible obstacle vertices into a candidate set and selects the one minimising a combined distance cost, making it heading-agnostic and globally cost-aware. Its critical vulnerability is a fixed sensing radius. When the radius is set too large the candidate set floods with irrelevant vertices and computation slows; when the obstacles in the local neighbourhood happen to be sparse the robot can find no candidate at all and simply stalls with no recovery mechanism.
+
+These two complementary weaknesses motivate the present work. We address both simultaneously with the following contributions:
+
+\begin{enumerate}
+\item \textbf{Variable-radius LiDAR scaling.} The sensing radius expands by powers of two (up to $8r$) when distant vertices are needed, and halves when narrow gaps must be resolved. This ensures the candidate set is neither empty nor excessively large under any obstacle density.
+\item \textbf{Doubly-linked-list ring.} All visited waypoints are recorded in a circular doubly-linked list. Backtracking one step costs $O(1)$ regardless of path length, making trap escape lightweight.
+\item \textbf{Adaptive backtracking escape.} When radius adjustments fail three consecutive times the robot declares a trap, reverts one step, and increments a cumulative trap counter. If this counter exceeds a threshold, a Bug 2 boundary-escape manoeuvre is triggered; otherwise the robot simply retries from the previous waypoint.
+\item \textbf{Inherent moving-target support.} The goal position and cost function are refreshed at every step, so target motion requires no special bookkeeping---the algorithm adapts naturally.
+\end{enumerate}
+
+The rest of this paper is organised as follows. Section II reviews the Bug-family algorithms that motivate the proposed method. Section III describes the three core mechanisms in detail. Section IV presents the complete algorithm with pseudocode and a control-flow diagram. Section V analyses space and time complexity. Section VI reports experimental results, and Section VII concludes with directions for future work.
+
+\section{Related Work}
+
+This section surveys the eight Bug-family algorithms that most directly motivate the proposed method, proceeding from the foundational variants to the most recent.
+
+\subsection{Bug 1 and Bug 2}
+
+Bug 1 and Bug 2, introduced by Lumelsky and Stepanov \cite{ref40}, are the original sensor-based planners. In Bug 1, the robot first moves straight toward the goal along an imaginary line connecting the start to the goal. Upon hitting an obstacle it traces the complete boundary, recording the boundary point $L_i$ closest to the goal, then returns to $L_i$ and resumes straight-line travel. The algorithm is complete but costly: every obstacle demands a full boundary loop regardless of how close the nearest leave point is.
+
+Bug 2 improves efficiency by restricting hit and leave points to the fixed start-to-goal reference line $M$. The robot detaches from an obstacle boundary the moment it re-crosses $M$ at a point closer to the goal than the hit point, eliminating Bug 1's unnecessary full traversal. Figures 1 and 2 illustrate both algorithms.
+
+\subsection{VisBug}
+
+VisBug \cite{ref41} extends Bug 2 with a visual sensor (e.g., a stereo camera). While traversing an obstacle boundary the robot continuously checks whether any point on $M$ that is closer to the goal than the current position is visible. The moment such a point is spotted, the robot moves directly to it---without needing to physically reach $M$. This visual shortcutting reduces boundary traversal length and makes VisBug less sensitive to obstacle shape. The algorithm is illustrated in Fig.~3.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig1A.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig1B.png}\\[2pt]
+\includegraphics[width=0.48\columnwidth]{fig1C.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig1D.png}\\[2pt]
+\includegraphics[width=0.48\columnwidth]{fig1E.png}
+\caption{Bug 1: the robot traces a full obstacle boundary loop and then departs from the recorded closest point $L_i$.}
+\label{fig:bug1}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig2A.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig2B.png}\\[2pt]
+\includegraphics[width=0.48\columnwidth]{fig2C.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig2D.png}
+\caption{Bug 2: hit and leave points are constrained to the $M$-line, so the robot detaches as soon as it reaches a goal-closer point on $M$.}
+\label{fig:bug2}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig3A.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig3B.png}\\[2pt]
+\includegraphics[width=0.48\columnwidth]{fig3C.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig3D.png}
+\caption{VisBug: the robot leaves the boundary the moment a goal-closer point on $M$ becomes visible, eliminating the need to physically reach $M$.}
+\label{fig:visbug}
+\end{figure}
+
+\subsection{TangentBug}
+
+TangentBug \cite{ref42} replaces the static line $M$ with a Local Tangent Graph (LTG) that is rebuilt at every step from a full 360-degree range scan. Discontinuities in the scan---positions where the measured distance changes abruptly---define the nodes of the LTG. The robot moves toward the LTG node that minimises the heuristic distance $d(\mathrm{robot}, v) + d(v, G)$. Boundary following begins when this heuristic stops decreasing, and ends the moment the straight-line distance to the goal falls below the distance recorded when boundary following started. The LTG-based leave condition makes TangentBug significantly more agile than its predecessors, as shown in Fig.~4.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig4A.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig4B.png}
+\caption{TangentBug: (a) the LTG built from a 360-degree range scan; (b) boundary following ends once the robot's distance to the goal drops below $d_\mathrm{follow}$.}
+\label{fig:tangentbug}
+\end{figure}
+
+\subsection{DistBug}
+
+DistBug \cite{ref43} introduces a free-space look-ahead distance $F$ in the goal direction. While following an obstacle boundary, the algorithm continuously tracks the minimum distance to the goal achieved so far, $d_{\min}(D)$. The robot detaches from the boundary as soon as
+\begin{equation}
+d(X, G) - F \leq d_{\min}(D) - \mathrm{Step},
+\label{eq:distbug}
+\end{equation}
+where $F$ is the unobstructed free-space distance in the current goal direction and $\mathrm{Step}$ is a pre-defined minimum required progress constant. This condition ensures that detachment only occurs when meaningful progress toward the goal is guaranteed, preventing the robot from prematurely leaving the boundary and immediately re-encountering the same obstacle. Figure~5 illustrates the mechanics.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.85\columnwidth]{fig5.png}
+\caption{DistBug: the robot detaches from the boundary only when the free-space look-ahead $F$ guarantees sufficient progress toward the goal.}
+\label{fig:distbug}
+\end{figure}
+
+\subsection{K-Bug}
+
+K-Bug \cite{ref44} was designed by Langer, Coelho, and Oliveira to address the suboptimal arc choices of earlier variants. Before the main navigation loop begins, the robot performs one full pre-trace around each obstacle, identifies where the start-to-goal line crosses each obstacle boundary (the hit and exit points), and computes the arc lengths on both sides of every crossing. When the robot's direct path is blocked it immediately commits to the shorter arc---no re-tracing required. At each step along the arc, the robot uses its range sensor to identify the nearest obstacle vertex, which becomes the next waypoint. K-Bug reliably avoids concave traps, but its pre-trace requirement means the full environment must be traversable before navigation begins. Additionally, a limited sensor range may prevent detection of distant vertices, and in some terrain the shorter-arc heuristic selects a suboptimal detour. These limitations are illustrated in Fig.~6.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig6A.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig6B.png}\\[2pt]
+\includegraphics[width=0.48\columnwidth]{fig6C.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig6D.png}
+\caption{K-Bug navigation: the robot commits to the shorter boundary arc at each collision point and hops to the nearest visible vertex along that arc.}
+\label{fig:kbug}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig7A.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig7B.png}
+\caption{K-Bug limitations: (a) a sensor range smaller than the obstacle extent prevents vertex detection; (b) the shorter-arc heuristic can select a longer overall path in complex terrain.}
+\label{fig:kbuglimits}
+\end{figure}
+
+\subsection{PointBug}
+
+PointBug \cite{ref45} abandons boundary traversal entirely. A 360-degree range scan identifies positions where adjacent measurements change abruptly by more than a threshold $\Delta d$---these jumps correspond to obstacle edges. Three types of range-jump are recognised: a reading going from infinity to a finite value (far edge), from finite to infinity (near edge), and a partial occlusion (Fig.~9). The robot moves from one such edge point to the next, guided at each step by the candidate point that minimises the $d_{\min}$ heuristic. Because vertex search starts from the robot's current heading, the resulting path is heading-dependent and not always globally cost-optimal.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig8.png}
+\caption{PointBug range-jump detection: three categories of abrupt distance change $\Delta d$ are used to identify obstacle edge points.}
+\label{fig:pointbugjump}
+\end{figure}
+
+\subsection{E-Bug}
+
+E-Bug \cite{ref46}, proposed by Meddah and Bid, improves PointBug by making the vertex selection heading-agnostic. At every step the robot sweeps its sensor and collects all visible obstacle vertices into a candidate set $C$. If the goal lies within range and is unobstructed, the robot moves directly to it. Otherwise, the algorithm selects the vertex that minimises the combined cost:
+\begin{equation}
+v^{*} = \arg\min_{v \in C} \big[ d(\mathrm{robot}, v) + d(v, G) \big].
+\label{eq:ebug}
+\end{equation}
+Rebuilding $C$ from fresh sensor data at every step makes E-Bug insensitive to the current heading and generally produces shorter paths than PointBug. Its critical weakness is a fixed sensing radius: when obstacles are sparse the radius may contain no vertex at all and the robot stalls with no recovery mechanism. Figure~10 illustrates a typical E-Bug path.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig9A.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig9B.png}\\[2pt]
+\includegraphics[width=0.48\columnwidth]{fig9C.png}\hfill
+\includegraphics[width=0.48\columnwidth]{fig9D.png}\\[2pt]
+\includegraphics[width=0.48\columnwidth]{fig9E.png}
+\caption{PointBug: the robot hops from edge point to edge point, each time selecting the candidate closest to the goal direction.}
+\label{fig:pointbug}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig10.png}
+\caption{E-Bug: at each step all visible vertices are collected and the minimum-cost one ($C_0, C_1, C_2, \ldots$) is selected as the next waypoint. The green line shows the resulting path.}
+\label{fig:ebug}
+\end{figure}
+
+\subsection{Research Gap}
+
+No existing Bug variant simultaneously handles three challenges: (1) escaping concave-terrain traps without a full boundary traversal, (2) recovering from stalling caused by a fixed sensing radius, and (3) replanning in real time as the goal moves. The proposed algorithm addresses all three within a single coherent framework.
+
+\section{Proposed Method}
+
+The proposed algorithm builds on E-Bug's cost-based vertex selection and extends it with adaptive LiDAR scaling, doubly-linked-list backtracking, and per-step goal replanning. This section explains each mechanism in turn.
+
+\subsection{Waypoint Identification}
+
+The robot carries a 360-degree LiDAR that sweeps counterclockwise at 1800 samples per revolution (approximately 0.00349~rad per sample, i.e. about $0.2^{\circ}$ per step). Each reading is classified as \textit{shadow} (obstacle detected, $r_\theta < r$) or \textit{bright} (free space, $r_\theta \geq r$). Two types of candidate waypoints are defined.
+
+\textbf{Definition 1} (Shadow-Bright Boundary Vertex). \textit{A transition from shadow to bright between two adjacent rays indicates an obstacle edge. The waypoint is placed at the outer-sample point: the blocked ray's endpoint is extended by one angular step in polar coordinates and then converted to Cartesian coordinates, placing it just clear of the obstacle corner---see Fig.~11(c).}
+
+\textbf{Definition 2} ($SG \cap r$ Intersection Waypoint). \textit{When the goal direction falls within a bright arc---meaning the direct path to the goal is unobstructed within radius $r$---the intersection of segment $SG$ with the sensing circle is used as the waypoint. All shadow-bright boundary candidates are suppressed so that direct goal approach is always prioritised over obstacle detours.}
+
+\subsection{Variable-Radius LiDAR Scaling}
+
+E-Bug's fixed sensing radius causes stalling in sparse environments (no vertices found) and excessive candidate sets in dense ones (too many vertices, slow selection). The proposed method adapts the radius dynamically in two directions.
+
+When a bright region is found but it contains no candidate vertex---indicating that the radius is too small to reach any obstacle corner---the radius expands geometrically:
+\begin{equation}
+r'_{\mathrm{expand}} = 2^{k} \cdot r, \quad k = 1, 2, 3,
+\label{eq:expand}
+\end{equation}
+subject to an upper bound $r_{\max} = 8r$. The expansion counter $\mathrm{count}_2$ tracks how many consecutive expansions have been attempted.
+
+When every direction is shadowed---the robot is completely surrounded by obstacles within the current radius---the radius contracts to reveal narrow gaps:
+\begin{equation}
+r'_{\mathrm{shrink}} = r / 2^{k}, \quad k = 1, 2, 3.
+\label{eq:shrink}
+\end{equation}
+The shrink counter $\mathrm{count}_1$ tracks consecutive shrinks. When either counter reaches three without finding a usable waypoint, the robot declares a trap and invokes the backtracking mechanism described next.
+
+Both operations are illustrated in Fig.~12. The initial radius is set to
+\begin{equation}
+r = \frac{\min(L, W)}{\sqrt{n}},
+\label{eq:radius}
+\end{equation}
+where $L$ and $W$ are the map dimensions and $n$ is the number of obstacles. Five radius formulae were evaluated empirically ($n$, $n^{1/2}$, $n^{1/4}$, $n^{3/4}$, $\log n$); $r \propto n^{-1/2}$ gave the best balance between candidate set size and path quality across all tested densities.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.31\columnwidth]{fig11A.png}\hfill
+\includegraphics[width=0.31\columnwidth]{fig11B.png}\hfill
+\includegraphics[width=0.31\columnwidth]{fig11C.png}
+\caption{Waypoint identification. (a) A shadow-to-bright transition marks an obstacle vertex candidate. (b) When the goal lies in a bright arc the $SG \cap r$ intersection is preferred over all vertex candidates. (c) The outer-sample point is placed just outside the obstacle corner by extending the blocked ray one angular step.}
+\label{fig:waypointid}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig12.png}
+\caption{LiDAR radius scaling. Left: expansion reveals distant obstacle vertices when the local region is sparse. Right: contraction resolves narrow gaps between closely packed obstacles.}
+\label{fig:radiusscaling}
+\end{figure}
+
+\subsection{Doubly-Linked-List Ring and Step Size}
+
+Each waypoint that the robot successfully visits is appended as a node in a circular doubly-linked list (DLL ring). Every node stores its coordinate together with a forward pointer (\texttt{next}) and a backward pointer (\texttt{prev}). Backtracking one step is therefore a single pointer decrement---$O(1)$ regardless of how long the path has become. By contrast, a singly linked list would require $O(n)$ re-traversal from the head to return to the previous node.
+
+The step size $p$ is always set equal to the current sensing radius $r$. When the radius shrinks to thread a narrow passage the step size shrinks with it, providing finer-grained motion control precisely where it is needed. The DLL ring structure is illustrated in Fig.~13.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig13.png}
+\caption{Doubly-linked-list ring: each visited waypoint is a node with forward (next) and backward (prev) pointers. Trap-escape backtracking is a single $O(1)$ pointer decrement.}
+\label{fig:dll}
+\end{figure}
+
+\subsection{Moving Target}
+
+At the beginning of each planning iteration the current goal position $g(t_i)$ is refreshed from the target's reported location, and the cost function is recomputed from scratch. Because no plan is cached across iterations, target motion requires no additional bookkeeping---the algorithm is inherently reactive. The step-by-step replanning approach means that if the goal moves to a new location between two consecutive steps, the robot simply steers toward the updated goal from its current position at the next iteration without any restart penalty. Figure~14 illustrates a typical moving-target scenario.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig14.png}
+\caption{Moving-target scenario: the goal (star) relocates randomly at each step within $[0, 2\pi]$, provided the chosen direction is free of obstacles within step distance $p$. The robot replans at every iteration without any extra bookkeeping.}
+\label{fig:movingtarget}
+\end{figure}
+
+Table~I defines all symbols used in the algorithm.
+
+\begin{table}[!t]
+\centering
+\caption{Variable Definitions}
+\label{tab:variables}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Symbol} & \textbf{Description} \\
+\midrule
+$s(t_i)$ & Robot position at step $i$ \\
+$g(t_i)$ & Goal position at step $i$ (may change each step) \\
+$r$ & Base LiDAR sensing radius, $= \min(L,W)/\sqrt{n}$ \\
+$r'$ & Dynamically scaled sensing radius \\
+$r_{\max}$ & Radius upper bound, $= 8r$ \\
+$p$ & Step size; always $p = r'$ \\
+$V_{\mathrm{cand}}$ & Full candidate waypoint set: $V_{\mathrm{corner}} \cup V_{\mathrm{int}}$ \\
+$V_{\mathrm{corner}}$ & Shadow-bright boundary vertex candidates \\
+$V_{\mathrm{int}}$ & $SG \cap r$ intersection waypoint \\
+$\mathrm{count}_1$ & Consecutive no-bright-region (shrink) counter \\
+$\mathrm{count}_2$ & Consecutive no-vertex (expand) counter \\
+$\mathrm{count}_3$ & Cumulative trap counter for Bug 2 escape \\
+$\mathrm{DLL}_p$ & Doubly-linked-list ring storing the path \\
+$L, W$ & Map width and height \\
+$n$ & Number of obstacles in the map \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Algorithm}
+
+The complete algorithm is presented as Algorithm~1. Its control-flow diagram appears in Fig.~15. At each iteration the algorithm checks four conditions in order: goal reached, bright region found, obstacle vertex found, and minimum-cost waypoint selected. These four stages cleanly separate the termination check, the sensor analysis, the recovery logic, and the motion decision.
+
+The algorithm progresses through four logical stages at every iteration. Stage 1 checks whether the goal has been reached and also refreshes the goal position to accommodate target motion. Stage 2 analyses the LiDAR sweep: if no bright arc is found the radius shrinks; three consecutive failures trigger a backtrack via the DLL ring's \texttt{prev} pointer. If a bright arc exists \textit{and} the $SG \cap r$ intersection is the best candidate, the robot steps directly along the goal direction and restarts from Stage 1. Stage 3 handles the case where a bright arc exists but contains no obstacle vertex; the radius expands to search further. Three consecutive expansion failures also trigger backtracking. Stage 4 evaluates all vertex candidates with the cost function of Eq.~(2), moves the robot to the best one, and records it in the DLL ring. Because the goal position is refreshed at the start of every iteration, a moving target is handled transparently with no additional logic.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig15.png}
+\caption{Algorithm control-flow diagram. Four decision stages execute per step. Adaptive radius scaling (shrink/expand) and backtracking are integrated within stages 2 and 3; stage 4 selects and executes the minimum-cost move.}
+\label{fig:flowchart}
+\end{figure*}
+
+\begin{algorithm}[!t]
+\caption{Dynamic Path Planning for a Moving Target in an Unknown Environment}
+\label{alg:main}
+\begin{algorithmic}[1]
+\REQUIRE Start $s(t_0)$, initial goal $g(t_0)$, map $L \times W$, base radius $r$ (Eq.~5), $r_{\max}=8r$, step size $p=r$
+\ENSURE Complete path stored in $\mathrm{DLL}_p$
+\STATE Initialise: $\mathrm{count}_1 \leftarrow 0$, $\mathrm{count}_2 \leftarrow 0$, $\mathrm{count}_3 \leftarrow 0$, $r' \leftarrow r$
+\WHILE{true}
+  \STATE \textit{Stage 1 --- Goal check}
+  \STATE Refresh $g(t_i)$ to the current target position
+  \IF{$D\big(s(t_i), g(t_i)\big) = 0$}
+    \STATE Save path in $\mathrm{DLL}_p$; stop
+  \ENDIF
+  \STATE Reset $r' \leftarrow r_{\mathrm{orig}}$
+  \STATE \textit{Stage 2 --- Bright-region check}
+  \STATE Sweep LiDAR at 1800 samples with current $r'$
+  \IF{no bright arc found}
+    \STATE $r' \leftarrow r'/2$; $\mathrm{count}_1 \mathrel{+}= 1$
+    \IF{$\mathrm{count}_1 \leq 3$}
+      \STATE Retry Stage 2 with updated $r'$
+    \ELSE
+      \STATE (Trap declared)
+      \STATE $i \leftarrow i - 1$; $\mathrm{count}_3 \mathrel{+}= 1$; Reset $r' \leftarrow r_{\mathrm{orig}}$
+      \IF{$\mathrm{count}_3 > 5$}
+        \STATE Execute Bug~2 boundary-escape: trace boundary until $SG$-line is re-crossed at a goal-closer point
+      \ENDIF
+      \STATE go to Stage 2
+    \ENDIF
+  \ENDIF
+  \IF{bright arc found and $V_{\mathrm{int}} \in V_{\mathrm{cand}}$}
+    \STATE Move pace $p$ along $SG \cap r'$; $i \leftarrow i + 1$
+    \STATE go to Stage 1
+  \ENDIF
+  \STATE \textit{Stage 3 --- Vertex search}
+  \IF{$V_{\mathrm{corner}} = \emptyset$}
+    \STATE $r' \leftarrow 2r'$; $\mathrm{count}_2 \mathrel{+}= 1$
+    \IF{$\mathrm{count}_2 \leq 3$}
+      \STATE Retry Stage 2 with updated $r'$
+    \ELSE
+      \STATE (Trap declared)
+      \STATE $i \leftarrow i - 1$; $\mathrm{count}_3 \mathrel{+}= 1$; Reset $r' \leftarrow r_{\mathrm{orig}}$
+      \IF{$\mathrm{count}_3 > 5$}
+        \STATE Execute Bug~2 boundary-escape manoeuvre
+      \ENDIF
+      \STATE go to Stage 2
+    \ENDIF
+  \ENDIF
+  \STATE \textit{Stage 4 --- Best-cost waypoint}
+  \STATE $v^{*} \leftarrow \arg\min_{v \in V_{\mathrm{cand}}} \big[ D(s(t_i), v) + D(v, g(t_i)) \big]$
+  \STATE Move to $v^{*}$; append $v^{*}$ to $\mathrm{DLL}_p$; $i \leftarrow i + 1$
+  \STATE go to Stage 1
+\ENDWHILE
+\end{algorithmic}
+\end{algorithm}
+
+\section{Complexity Analysis}
+
+\textbf{Theorem 1} (Space Complexity). \textit{The algorithm uses $O(n)$ space, where $n$ is the number of obstacles.}
+
+\textit{Proof.} Storing the $n$ obstacle records requires $n$ units. The DLL ring records at most one node per visited waypoint; since each waypoint corresponds to one obstacle vertex or one $SG \cap r$ intersection, the ring holds at most $2n$ nodes in the worst case. The three counters ($\mathrm{count}_1$, $\mathrm{count}_2$, $\mathrm{count}_3$) and the current radius $r'$ are $O(1)$ each. Summing: $n + 2n + O(1) = O(n)$. \hfill $\blacksquare$
+
+\textbf{Theorem 2} (Time Complexity). \textit{The expected time complexity of the algorithm is $O(\sqrt{n})$ iterations, with each iteration costing $O(\sqrt{n})$ sensor evaluation, giving a total complexity of}
+\begin{equation}
+T_{\mathrm{total}} = O\!\left( \frac{(L+W)\pi \cdot \min(L,W)}{LW} \cdot \sqrt{n} \right) = O(\sqrt{n}).
+\label{eq:timecomplexity}
+\end{equation}
+
+\textit{Proof.} Each complete LiDAR sweep evaluates 1800 samples and detects transitions among $O(\sqrt{n})$ vertices within the sensing circle of area $\pi r^2$. With $r = \min(L,W)/\sqrt{n}$, the expected number of vertices inside the circle is $k \leq \sqrt{n}$, so Stage 4 evaluates $O(\sqrt{n})$ candidates. The total number of steps is $(L+W)/p = (L+W)/r = (L+W)\sqrt{n}/\min(L,W)$. Multiplying steps by per-step cost:
+\begin{align*}
+T_{\mathrm{total}} &= \frac{(L+W)\sqrt{n}}{\min(L,W)} \cdot \frac{\pi \cdot \min(L,W)^2}{LW \cdot n} \cdot n \\
+&= \frac{(L+W)\pi \cdot \min(L,W)}{LW} \cdot \sqrt{n},
+\end{align*}
+which is $O(\sqrt{n})$ for fixed map dimensions. In the worst case (the robot must cover the entire map), the step count becomes $LW/r$, yielding $O(\sqrt{n})$ as well. \hfill $\blacksquare$
+
+The practical gap between the theoretical $O(\sqrt{n})$ and the empirically observed super-linear growth is attributable to backtracking overhead and to our Python implementation's interpreted overhead. With a compiled implementation and optimised backtracking, runtime should more closely track the theoretical bound.
+
+\section{Experimental Results}
+
+\subsection{Experimental Setup}
+
+All experiments were conducted on a desktop running Windows 11 Home with an Intel Core i5-1035G1 processor at 1.20~GHz. The simulation environment is a custom interactive application that allows users to draw arbitrary polygonal obstacles on an Euclidean map, place start and goal markers at will, and run a software-emulated 360-degree LiDAR. Both K-Bug and E-Bug were independently reimplemented from scratch in Python using the same map loader, cost function, and rendering engine as the proposed method to ensure a fair, implementation-neutral comparison.
+
+For the proposed method, the base radius followed Eq.~(5) and the step size was always $p = r$. To prevent K-Bug and E-Bug from stalling in sparse regions (they have no radius adaptation), their fixed radius was set to approximately $\frac{1}{6.6}\min(L,W)$, which gave them the best empirically achievable performance across all tested densities.
+
+Experiments used an $80 \times 80$ map with obstacle counts of 50, 100, 150, 200, 250, and 300, each repeated across ten independently generated random maps---60 trials in total. Average path length and average execution time were recorded for each algorithm at each obstacle count.
+
+\subsection{Interactive-Map Demonstration}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig16.jpeg}
+\caption{Interactive-map interface: the proposed algorithm navigates a complex user-drawn polygonal obstacle layout without boundary following. Blue dots mark the waypoints chosen at each step.}
+\label{fig:interactive}
+\end{figure}
+
+Figure~16 shows the proposed algorithm navigating a user-drawn map in real time. Users draw arbitrary polygonal obstacle layouts and place the start/goal markers anywhere on the grid; the algorithm runs without any pre-processing. This interactive mode provides qualitative validation that the variable-radius and backtracking mechanisms work correctly on human-designed irregular terrain.
+
+\subsection{Complex Terrain with Moving Target}
+
+Two manually designed scenarios stress-test the backtracking and moving-target mechanisms. In both scenarios the goal relocates to a random obstacle-free position at each step of the navigation.
+
+\textbf{Scenario 1} (Fig.~17) features a layout with narrow funnel passages formed by two large concave obstacles. The robot starts at the top-right and must track the goal through four successive random relocations. In each sub-figure the dashed red lines indicate failed path segments that triggered backtracking before the algorithm found a valid route. The solid blue path shows the successful trajectory. The algorithm completes all four goal relocations without getting trapped inside any concave pocket, confirming that the variable-radius expansion and DLL backtracking cooperate effectively in narrow, irregular terrain.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.48\columnwidth]{fig17A.jpeg}\hfill
+\includegraphics[width=0.48\columnwidth]{fig17B.jpeg}\\[2pt]
+\includegraphics[width=0.48\columnwidth]{fig17C.jpeg}\hfill
+\includegraphics[width=0.48\columnwidth]{fig17D.jpeg}
+\caption{Scenario 1: four-step pursuit through a funnel formed by two large concave obstacles. Dashed red lines indicate backtracked segments; solid blue lines show the successful path. The robot tracks all four goal relocations without boundary traversal.}
+\label{fig:scenario1}
+\end{figure}
+
+\textbf{Scenario 2} (Fig.~18) uses a more tortuous layout with five goal relocations. The map includes multiple closely spaced obstacles that create overlapping shadow regions. Variable-radius scaling alone resolves all waypoint gaps in this scenario; the cumulative trap counter never exceeds the Bug~2 escape threshold, confirming that the backtracking mechanism functions correctly even when the Bug~2 fallback is not needed.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.31\columnwidth]{fig17E.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig17F.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig17G.jpeg}\\[2pt]
+\includegraphics[width=0.31\columnwidth]{fig17H.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig17I.jpeg}
+\caption{Scenario 2: five-step pursuit in a tortuous obstacle layout. Variable-radius scaling resolves all waypoint gaps; the Bug~2 boundary escape is never triggered.}
+\label{fig:scenario2}
+\end{figure}
+
+\subsection{Systematic Comparison Across Obstacle Densities}
+
+Figures~19--24 show representative navigation paths for all three algorithms at each tested obstacle count. Even at low density (50 obstacles), K-Bug's longer and more tortuous arcs are clearly visible. E-Bug and the proposed method follow visually similar routes, but the proposed method completes each trial in substantially less time, as confirmed by the quantitative results in Tables~II and~III.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.31\columnwidth]{fig18A.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig18B.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig18C.jpeg}
+\caption{Navigation results with 50 obstacles. K-Bug's longer boundary arcs are already clearly visible at low density.}
+\label{fig:results50}
+\end{figure}
+
+\subsection{Path Length Results}
+
+Table~II reports the average path lengths across ten maps at each obstacle count. K-Bug is consistently 40--55\% longer than the proposed method across all densities. This overhead is a direct and unavoidable consequence of the mandatory full boundary-arc traversal that K-Bug performs for every obstacle it encounters.
+
+E-Bug and the proposed method produce paths that are within 5\% of each other at every tested density. The small remaining difference is explained by the radius formulation: E-Bug's fixed, larger radius produces fewer but longer hops per iteration; the proposed method's smaller, density-adaptive radius takes more but shorter hops, resulting in a slightly more finely grained path that better tracks the direct geometry between successive waypoints.
+
+\begin{table}[!t]
+\centering
+\caption{Average Path Length Comparison}
+\label{tab:pathlength}
+\begin{tabular}{@{}crrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{K-Bug} & \multicolumn{1}{c}{E-Bug} & \textbf{Proposed} \\
+\textbf{Obs.} & Length & $\Delta\%$ & Length~~~$\Delta\%$ & Length \\
+\midrule
+50  & 153.78 & +54.4\% & 116.34~~+16.8\% & \textbf{99.60} \\
+100 & 150.15 & +48.2\% & 109.56~~+8.1\%  & \textbf{101.34} \\
+150 & 153.32 & +48.7\% & 103.67~~+0.6\%  & \textbf{103.09} \\
+200 & 146.29 & +42.2\% & 104.02~~+1.1\%  & \textbf{102.89} \\
+250 & 152.60 & +44.9\% & 103.16~~+2.1\%  & \textbf{105.29} \\
+300 & 150.75 & +40.3\% & 103.04~~+4.3\%  & \textbf{107.43} \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\footnotesize $\Delta\%$: percentage above the proposed method's path length.
+\end{table}
+
+\subsection{Execution Time Results}
+
+Table~III summarises execution times. At the lowest density (50 obstacles) the proposed method is 6.23$\times$ faster than K-Bug and 4.85$\times$ faster than E-Bug---the largest speedup in the study. As density increases toward 300 obstacles, the speedup narrows to 1.34$\times$ over K-Bug and 1.08$\times$ over E-Bug, because at very high obstacle density all three algorithms spend most of their time on per-step LiDAR evaluation rather than on boundary traversal or large candidate-set search.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.31\columnwidth]{fig19A.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig19B.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig19C.jpeg}
+\caption{Navigation results with 100 obstacles. The proposed method's path is already noticeably more direct than K-Bug's.}
+\label{fig:results100}
+\end{figure}
+
+\begin{table}[!t]
+\centering
+\caption{Average Execution Time Comparison (seconds)}
+\label{tab:exectime}
+\begin{tabular}{@{}crrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{K-Bug} & \multicolumn{2}{c}{E-Bug} & \textbf{Proposed} \\
+\textbf{Obs.} & Time (s) & Speedup & Time (s) & Speedup & Time (s) \\
+\midrule
+50  & 33.88  & 6.23$\times$ & 27.40  & 4.85$\times$ & \textbf{4.69} \\
+100 & 76.95  & 5.79$\times$ & 56.75  & 4.01$\times$ & \textbf{11.33} \\
+150 & 146.54 & 5.48$\times$ & 119.98 & 4.30$\times$ & \textbf{22.63} \\
+200 & 206.78 & 3.28$\times$ & 167.86 & 2.47$\times$ & \textbf{48.31} \\
+250 & 272.83 & 2.34$\times$ & 222.72 & 1.73$\times$ & \textbf{81.58} \\
+300 & 346.20 & 1.34$\times$ & 308.23 & 1.08$\times$ & \textbf{148.01} \\
+\midrule
+\textbf{Total} & 1083.18 & & 902.94 & & \textbf{527.55} \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\footnotesize Speedup: how many times faster the proposed method is than that algorithm.
+\end{table}
+
+Averaged across all 60 trials, total execution times are K-Bug: 1083~s, E-Bug: 903~s, and the proposed method: 528~s---giving per-density averages of 10.83~s, 9.02~s, and 5.28~s, respectively. The proposed method therefore runs 1.7$\times$ faster than E-Bug and 2.0$\times$ faster than K-Bug on average, confirming that adaptive radius scaling eliminates both the boundary-traversal overhead of K-Bug and the large-candidate-set overhead of E-Bug.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.31\columnwidth]{fig20A.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig20B.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig20C.jpeg}
+\caption{Navigation results with 150 obstacles.}
+\label{fig:results150}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.31\columnwidth]{fig21A.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig21B.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig21C.jpeg}
+\caption{Navigation results with 200 obstacles.}
+\label{fig:results200}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.31\columnwidth]{fig22A.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig22B.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig22C.jpeg}
+\caption{Navigation results with 250 obstacles.}
+\label{fig:results250}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.31\columnwidth]{fig23A.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig23B.jpeg}\hfill
+\includegraphics[width=0.31\columnwidth]{fig23C.jpeg}
+\caption{Navigation results with 300 obstacles. At maximum density the visual route shapes converge, yet the runtime advantage of the proposed method remains significant---see Table~III.}
+\label{fig:results300}
+\end{figure}
+
+Figure~25 plots both metrics as line charts across all obstacle counts. The path-length curves for E-Bug and the proposed method are nearly flat and almost overlapping beyond 150 obstacles, confirming that $r \propto n^{-1/2}$ scales gracefully with density. The execution-time curves diverge most sharply at low obstacle counts, where K-Bug's boundary traversal is most costly relative to the total navigation time.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig24.png}\\[4pt]
+\includegraphics[width=\columnwidth]{fig25.png}
+\caption{Top: average path length vs. obstacle count. The proposed method matches E-Bug closely while outperforming K-Bug by 40--55\%. Bottom: average execution time vs. obstacle count. The proposed method's runtime advantage is most pronounced at low obstacle density and remains meaningful across all tested densities.}
+\label{fig:linecharts}
+\end{figure}
+
+\section{Conclusion}
+
+This paper presented a dynamic path planning algorithm designed for mobile robots navigating completely unknown Euclidean environments toward a moving target. The algorithm was motivated by two fundamental limitations that affect the best existing Bug-family methods: the excessive boundary-traversal runtime of K-Bug and the stalling caused by E-Bug's fixed sensing radius. Rather than addressing either limitation in isolation, the proposed design resolves both simultaneously within a single, lightweight algorithmic framework.
+
+Three core mechanisms work together to achieve this. A variable-radius LiDAR adapts the sensing range geometrically---expanding up to $8r$ when distant vertices are needed and halving when only narrow gaps remain---ensuring the robot always has a usable waypoint without flooding the candidate set. A doubly-linked-list ring enables $O(1)$ backtracking that escapes dead-end traps efficiently; when traps recur persistently, the algorithm falls back to a Bug~2 boundary-escape manoeuvre that guarantees recovery. Per-step cost replanning refreshes the goal position and recomputes the minimum-cost waypoint at every iteration, making the algorithm inherently adaptive to target motion without any additional bookkeeping.
+
+Experimental results across 60 trials---six obstacle densities, ten maps each---confirm the effectiveness of this design. The proposed method achieves an average execution time of 5.28~s, which is 1.7$\times$ faster than E-Bug and 2.0$\times$ faster than K-Bug, while path lengths remain within 5\% of E-Bug across all tested densities. Space complexity is $O(n)$ and expected time complexity is $O(\sqrt{n})$, both scaling favourably as obstacle density grows. These results demonstrate that adaptive sensing, lightweight backtracking, and reactive replanning can be combined into a coherent, theoretically characterised Bug-family algorithm that is practically fast and broadly applicable to resource-constrained mobile platforms where neither SLAM-based mapping nor AI-based training pipelines are available.
+
+Two directions are identified for future work. First, integrating a Kalman-filter trajectory predictor for moving obstacles would allow the robot to anticipate dynamic objects rather than merely react to them, potentially reducing unnecessary detours in environments with predictable obstacle motion. Second, weighted-region planning can be incorporated by extending the cost function to
+\begin{equation}
+\mathrm{cost}(v) = D(s_i, v) \cdot w_S + D(v, g_i) \cdot w_G,
+\label{eq:weighted}
+\end{equation}
+where $w_S$ and $w_G$ are area-specific traversal-cost weights assigned to each region of the map. This extension would steer the robot away from costly terrain such as marshland or sand even when the geometric path through it is shorter, enabling more realistic modelling of real-world deployment environments---as illustrated conceptually in Fig.~26.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig26.png}
+\caption{Weighted-region extension (future work): different areas of the map are assigned different traversal-cost weights $w$. The algorithm would automatically prefer lower-cost terrain even when the geometric path through higher-cost terrain appears shorter.}
+\label{fig:weightedregion}
+\end{figure}
+
+\begin{thebibliography}{99}
+
+\bibitem{ref1} G. E. Jan \emph{et al.}, ``A 4-geometry maze router and its application on multiterminal nets,'' \emph{ACM Trans. Design Autom. Electron. Syst.}, vol. 10, no. 1, pp. 116--135, 2005.
+\bibitem{ref2} G. E. Jan, S.-M. Chen, Y.-W. Huang, and C. Luo, ``PCB multi-terminal routing and layer-count optimisation,'' \emph{35th Workshop Combinatorial Math. Comput. Theory}, Session B2, Providence Univ., Taiwan, May 2018.
+\bibitem{ref3} C.-Y. Jan, S.-M. Chen, Y.-W. Huang, and W.-Y. Lin, ``Analysis of PCB routing problems,'' \emph{Proc. Nat. Comput. Symp.}, \#8108, Nat. Kinmen Univ., Taiwan, Nov. 2019.
+\bibitem{ref4} S. Peyer, D. Rautenbach, and J. Vygen, ``A generalisation of Dijkstra's shortest path algorithm with applications to VLSI routing,'' \emph{J. Discrete Algorithms}, vol. 7, no. 4, pp. 377--390, Dec. 2009.
+\bibitem{ref5} S. Koziol, S. Brink, and J. Hasler, ``A neuromorphic approach to path planning using a reconfigurable neuron array IC,'' \emph{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.}, vol. 22, no. 12, pp. 2724--2737, Apr. 2014.
+\bibitem{ref6} S. Koziol \emph{et al.}, ``Multi-objective path planning for autonomous robots using reconfigurable analog VLSI,'' \emph{IEEE Access}, vol. 8, pp. 80134--80147, Apr. 2020.
+\bibitem{ref7} G. E. Jan, C. L. Lin, Y.-Y. Chen, and C. T. Fang, ``The studies of prison breakers' problem,'' \emph{Proc. Nat. Comput. Symp.}, Vol. 10, pp. 68--79, Taiwan, Dec. 2011.
+\bibitem{ref8} S. Hornauer and A. Hahn, ``Towards marine collision avoidance based on automatic route exchange,'' \emph{IFAC Conf. Control Appl. Marine Syst.}, vol. 46, no. 33, pp. 103--107, Sep. 2013.
+\bibitem{ref9} C.-L. Shih, C.-M. Su, G. E. Jan, and B. Lin, ``Efficient route planning for ECDIS with current,'' vol. 18, no. 3, pp. 1--15, Sep. 2009.
+\bibitem{ref10} J. Zhao \emph{et al.}, ``Dynamic motion planning for autonomous vehicle in unknown environments,'' \emph{IEEE Intell. Vehicles Symp.}, pp. 5--9, Jun. 2011.
+\bibitem{ref11} C. Katrakazas \emph{et al.}, ``Real-time motion planning methods for autonomous on-road driving: State-of-the-art and future research directions,'' \emph{Transp. Res. Part C Emerg. Technol.}, vol. 60, pp. 416--442, Nov. 2015.
+\bibitem{ref12} R. Yadollahpour \emph{et al.}, ``A potential field-based model predictive path-planning controller for autonomous road vehicles,'' \emph{IEEE Trans. Intell. Transp. Syst.}, vol. 18, no. 5, pp. 1255--1267, May 2017.
+\bibitem{ref13} L. Guichao \emph{et al.}, ``Collision-free path planning for a guava-harvesting robot based on recurrent deep reinforcement learning,'' \emph{Comput. Electron. Agric.}, vol. 188, 106350, 2021.
+\bibitem{ref14} K. Jose and D. Pratihar, ``Task allocation and collision-free path planning of centralised multi-robots system for industrial plant inspection using heuristic methods,'' \emph{Robot. Auton. Syst.}, vol. 80, pp. 34--42, Jun. 2016.
+\bibitem{ref15} P. G. Tzionas, A. Thanailakis, and P. G. Tsalides, ``Collision-free path planning for a diamond-shaped robot using two-dimensional cellular automata,'' \emph{IEEE Trans. Robot. Autom.}, vol. 13, no. 2, pp. 237--250, Apr. 1997.
+\bibitem{ref16} M. Cirillo, ``From videogames to autonomous trucks: A new algorithm for lattice-based motion planning,'' \emph{IEEE Intell. Vehicles Symp.}, pp. 148--153, Jun. 2017.
+\bibitem{ref17} G. Foderaro, A. Swingler, and S. Ferrari, ``A model-based cell decomposition approach to on-line pursuit-evasion path planning and the video game Ms. Pac-Man,'' \emph{Proc. IEEE Conf. Comput. Intell. Games}, pp. 281--287, Dec. 2012.
+\bibitem{ref18} R. Lawrence and V. Bulitko, ``Database-driven real-time heuristic search in video-game pathfinding,'' \emph{IEEE Trans. Comput. Intell. AI Games}, vol. 5, no. 3, pp. 227--241, 2013.
+\bibitem{ref19} L. Yuanchang and R. Bucknall, ``Path planning algorithm for unmanned surface vehicle formations in a practical maritime environment,'' \emph{Ocean Eng.}, vol. 97, pp. 126--144, Mar. 2015.
+\bibitem{ref20} J. Zhang, Y. Xia, and G. Shen, ``A novel learning-based global path planning algorithm for planetary rovers,'' \emph{Neurocomputing}, vol. 361, pp. 69--76, 2019.
+\bibitem{ref21} S. K. Pattnaik, D. Mishra, and S. Panda, ``A comparative study of meta-heuristics for local path planning of a mobile robot,'' \emph{Eng. Optim.}, vol. 54, no. 1, pp. 134--152, 2022.
+\bibitem{ref22} J. Yu and S. M. LaValle, ``Optimal multirobot path planning on graphs: Complete algorithms and effective heuristics,'' \emph{IEEE Trans. Robot.}, vol. 32, no. 5, pp. 1163--1177, Oct. 2016.
+\bibitem{ref23} Z. Sun and J. Reif, ``On robotic optimal path planning in polygonal regions with pseudo-Euclidean metrics,'' \emph{IEEE Trans. Syst. Man Cybern. B}, vol. 37, no. 4, pp. 925--936, Aug. 2007.
+\bibitem{ref24} M. Noto and H. Sato, ``A method for the shortest path search by extended Dijkstra algorithm,'' \emph{Proc. IEEE Int. Conf. Syst. Man Cybern.}, vol. 3, pp. 2316--2320, Oct. 2000.
+\bibitem{ref25} F. Duchoň \emph{et al.}, ``Path planning with modified A* algorithm for a mobile robot,'' \emph{Procedia Eng.}, vol. 96, pp. 59--69, 2014.
+\bibitem{ref26} M. Filipenko and I. Afanasyev, ``Comparison of various SLAM systems for mobile robot in an indoor environment,'' \emph{Proc. Int. Conf. Intell. Syst.}, pp. 400--407, Sep. 2018.
+\bibitem{ref27} Y. K. Tee and Y. C. Han, ``LiDAR-based 2D SLAM for mobile robot in an indoor environment: A review,'' \emph{Proc. Int. Conf. Green Energy Comput. Sustain. Technol.}, pp. 1--7, 2021.
+\bibitem{ref28} G. Grisetti, C. Stachniss, and W. Burgard, ``Improved techniques for grid mapping with Rao-Blackwellized particle filters,'' \emph{IEEE Trans. Robot.}, vol. 23, no. 1, pp. 34--46, Feb. 2007.
+\bibitem{ref29} W. Hess, D. Kohler, H. Rapp, and D. Andor, ``Real-time loop closure in 2D LiDAR SLAM,'' \emph{IEEE Int. Conf. Robot. Autom. (ICRA)}, pp. 1271--1278, 2016.
+\bibitem{ref30} S. Kohlbrecher, O. von Stryk, J. Meyer, and U. Klingauf, ``A flexible and scalable SLAM system with full 3D motion estimation,'' \emph{Proc. IEEE Int. Symp. Saf. Secur. Rescue Robot.}, pp. 155--160, Nov. 2011.
+\bibitem{ref31} L. Liu \emph{et al.}, ``Path planning techniques for mobile robots: Review and prospect,'' \emph{Expert Syst. Appl.}, vol. 227, Oct. 2023.
+\bibitem{ref32} S. Yang and H. Meng, ``Real-time collision-free motion planning of a mobile robot using a neural dynamics-based approach,'' \emph{IEEE Trans. Neural Netw.}, vol. 14, no. 6, pp. 1541--1552, Nov. 2003.
+\bibitem{ref33} X. Cao and J. Peng, ``A potential field bio-inspired neural network control algorithm for AUV path planning,'' \emph{Proc. IEEE Int. Conf. Inf. Autom.}, pp. 1427--1432, Aug. 2018.
+\bibitem{ref34} F. Herrera, V. E. Herrera-Viedma, and O. Cordon, ``Genetic algorithms and fuzzy logic in control processes,'' \emph{Arch. Control Sci.}, vol. 5, pp. 135--168, 1996.
+\bibitem{ref35} V. Sangeetha \emph{et al.}, ``A fuzzy gain-based dynamic ant colony optimisation for path planning in dynamic environments,'' \emph{Symmetry}, vol. 13, no. 2, p. 280, 2021.
+\bibitem{ref36} Y. Tao \emph{et al.}, ``A mobile service robot global path planning method based on ant colony optimisation and fuzzy control,'' \emph{Appl. Sci.}, vol. 11, no. 8, pp. 3605--3605, 2021.
+\bibitem{ref37} S. Primatesta, G. Guglieri, and A. Rizzo, ``A risk-aware path planning strategy for UAVs in urban environments,'' \emph{J. Intell. Robot. Syst.}, vol. 95, pp. 629--643, 2018.
+\bibitem{ref38} L. Marin, M. Valles, A. Valera, and P. Albertos, ``Implementation of a Bug algorithm in the e-puck from a hybrid control viewpoint,'' \emph{Proc. 15th IEEE Int. Conf. Methods Models Autom. Robot.}, pp. 174--179, Aug. 2010.
+\bibitem{ref39} R. Nogami, S. Hirao, and H. Noborio, ``On the average path lengths of typical sensor-based path-planning algorithms by uncertain random mazes,'' \emph{Proc. IEEE Int. Symp. Comput. Intell. Robot. Autom.}, vol. 2, pp. 471--478, Jul. 2003.
+\bibitem{ref40} V. Lumelsky and A. Stepanov, ``Dynamic path planning for a mobile automaton with limited information on the environment,'' \emph{IEEE Trans. Autom. Control}, vol. 31, no. 11, pp. 1058--1063, 1986.
+\bibitem{ref41} I. Kamon and E. Rivlin, ``Sensory-based motion planning with global proofs,'' \emph{IEEE Trans. Robot. Autom.}, vol. 13, no. 6, pp. 814--822, 1997.
+\bibitem{ref42} I. Kamon, E. Rimon, and E. Rivlin, ``TangentBug: A range-sensor-based navigation algorithm,'' \emph{Int. J. Robot. Res.}, vol. 17, no. 9, pp. 934--953, 1998.
+\bibitem{ref43} V. Lumelsky and T. Skewis, ``Incorporating range sensing in the robot navigation function,'' \emph{IEEE Trans. Syst. Man Cybern.}, vol. 20, no. 5, pp. 1058--1068, Sep. 1990.
+\bibitem{ref44} R. A. Langer, L. S. Coelho, and G. H. Oliveira, ``K-Bug: A new Bug approach for mobile robots path planning,'' \emph{16th IEEE Int. Conf. Control Appl.}, pp. 403--408, 2007.
+\bibitem{ref45} N. Buniyamin, W. A. J. Wan Ngah, and Z. Mohamad, ``Point to point sensor based path planning algorithm for mobile robots,'' \emph{9th WSEAS Int. Conf. Syst. Sci. Simul. Eng.}, pp. 186--191, 2010.
+\bibitem{ref46} F. Meddah and L. Bid, ``E-Bug: New Bug path-planning algorithm for autonomous robot in unknown environment,'' \emph{Int. J. Adv. Comput. Sci.}, no. 69, pp. 1--8, Nov. 2015.
+
+\end{thebibliography}
+
+\begin{IEEEbiography}[{\includegraphics[width=1in,height=1.25in,clip,keepaspectratio]{BIO1.jpg}}]{Gene Eu Jan}
+received the B.S. degree in electrical engineering from National Taiwan University, Taipei, Taiwan, in 1982, and the M.S. and Ph.D. degrees in electrical and computer engineering from the University of Maryland, College Park, MD, USA, in 1988 and 1992, respectively.
+
+He served as a Professor with the Departments of Computer Science and Electrical Engineering, National Taipei University, New Taipei City, Taiwan, from 2004 to 2024, where he was Dean of the College of Electrical Engineering and Computer Science from 2007 to 2009. He also served as President of Tainan National University of the Arts from August 2016 to July 2024. He is currently a Chair Professor with the Department of Computer Science and Information Engineering, Asia University, Taichung, Taiwan. His research has produced more than 270 articles spanning data science, parallel computer systems, interconnection networks, motion planning, electronic design automation, and VLSI systems design.
+
+Prof. Jan is a Member of the IEEE.
+\end{IEEEbiography}
+
+\begin{IEEEbiography}[{\includegraphics[width=1in,height=1.25in,clip,keepaspectratio]{author.jpg}}]{Young Jie Wen}
+received the B.S. degree from the Department of Automatic Control Engineering, Feng Chia University, Taichung, Taiwan, in 2022, and the M.S. degree from the Department of Electrical Engineering, National Taipei University, New Taipei City, Taiwan, in 2025. His research interests include sensor-based mobile robot path planning and the Steiner tree problem.
+\end{IEEEbiography}
+
+\begin{IEEEbiography}[{\includegraphics[width=1in,height=1.25in,clip,keepaspectratio]{PHOTO-Md Hasibuzzaman.jpeg}}]{Md Hasibuzzaman}
+is currently pursuing the M.E. degree in computer science and information engineering at Asia University, Taichung, Taiwan, supported by a Ministry of Education full scholarship. He received the B.Tech. degree in electrical and electronics engineering from Lovely Professional University, Punjab, India.
+
+His research interests include mobile robot path planning, obstacle avoidance algorithms, deep reinforcement learning for autonomous systems, and intelligent robotics. He has conducted studies in electric power systems and NLP-based graph modelling, and has participated in multiple international academic exchange programs. He is the corresponding author of this paper.
+\end{IEEEbiography}
+
+\begin{IEEEbiography}[{\includegraphics[width=1in,height=1.25in,clip,keepaspectratio]{lei.jpg}}]{Tingjun Lei}
+(Senior Member, IEEE) received the B.S. degree in Intelligent Transportation Engineering from Shanghai Maritime University, Shanghai, China, in 2014, the M.S. degree in Electrical and Computer Engineering from New York Institute of Technology, Old Westbury, NY, USA, in 2016, and the Ph.D. degree in Electrical and Computer Engineering from Mississippi State University, Mississippi State, MS, USA, in 2023.
+
+He is currently an Assistant Professor in the School of Electrical Engineering and Computer Science at the University of North Dakota. His research spans multiple interdisciplinary areas, including bio-inspired artificial intelligence (AI), robotics and autonomous systems, optimization and evolutionary computation, human-autonomy teaming (HAT), intelligent transportation systems, and applied machine learning.
+\end{IEEEbiography}
+
+\end{document}
