@@ -1,1 +1,7 @@
-# Chasing-a-Moving-Target
+Chasing a Moving Target in the Unknown Environment
+Gene Eu Jan, Member, IEEE, Young Jie Wen, Md Hasibuzzaman†, and Tingjun Lei, Senior Member, IEEE
+
+Navigating a mobile robot through a completely unknown environment toward a moving goal exposes two complementary weaknesses in existing Bug-family algorithms. Obstacle-following variants such as K-Bug reliably escape concave traps but incur long runtimes due to mandatory full boundary traversal, while non-following variants such as E-Bug are faster yet stall when a fixed sensing radius fails to locate usable waypoints. This paper proposes a dynamic path planning algorithm that resolves both weaknesses simultaneously through three mechanisms: (i) a variable-radius LiDAR that adapts its sensing range on demand, (ii) a doubly-linked-list ring supporting O(1) backtracking to escape dead-end traps, and (iii) a per-step cost function that replans instantly whenever the goal moves. Experiments on ten maps with 50–300 randomly distributed obstacles yield an average execution time of 5.28 s—approximately 1.7× faster than E-Bug and 2.0× faster than K-Bug—while path lengths remain within 5% of E-Bug across all tested densities. Space complexity is O(n) and time complexity is O((L + W)·√n/pace), both of which scale favourably as obstacle density increases.
+
+
+Bug algorithm, path planning, unknown environment, moving target, LiDAR scaling, backtracking, doubly linked list, E-Bug, K-Bug.
